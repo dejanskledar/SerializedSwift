@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 (unreleased)
+## 1.0.0 (2026-12-08)
 
 The Swift 6 release. It keeps the property-wrapper API, but some behaviour changes, so check the **Breaking changes** below before you upgrade.
 
@@ -17,7 +17,7 @@ The Swift 6 release. It keeps the property-wrapper API, but some behaviour chang
 - `Sendable` support: `@Serialized` and the transformable wrappers are `Sendable` when their value is, so `struct` models can be `Sendable`. The wrappers' storage is lock-protected.
 - Default values with assignment syntax: `@Serialized var score: Int = 0` (same as `@Serialized(default: 0)`).
 - `default:` for `@SerializedTransformable`, used when the value is missing or the transformer returns `nil` or throws.
-- `@StrictSerializedTransformable` and `StrictTransformable` for non-optional transformed properties, based on the proposal in [#4](https://github.com/dejanskledar/SerializedSwift/pull/4) by ma1ted.
+- `@StrictSerializedTransformable` and `StrictTransformable` for non-optional transformed properties, based on the proposal in [#4](https://github.com/dejanskledar/SerializedSwift/pull/4) by @hex2f.
 - `key` and `alternateKey` are now public on the wrappers.
 - DocC documentation, GitHub Actions CI on macOS and Linux.
 
