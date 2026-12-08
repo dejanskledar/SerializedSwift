@@ -1,10 +1,7 @@
-# Desktop Servies
 .DS_Store
-
-# Carthage
-Carthage/Build
-
-# Swift package manager
 .build/
 .swiftpm/
 Packages/
+*.xcodeproj
+xcuserdata/
+DerivedData/

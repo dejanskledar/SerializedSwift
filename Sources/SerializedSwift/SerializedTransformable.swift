@@ -1,63 +1,83 @@
 //
-//  SerializedRequiredTransformable.swift
-//  
+//  SerializedTransformable.swift
+//  SerializedSwift
 //
 //  Created by Dejan Skledar on 08/09/2020.
 //
 
-import Foundation
-
+/// Marks an optional property that is converted from and to its JSON form by a `Transformable` type.
+///
+/// ```swift
+/// enum StringToInt: Transformable {
+///     static func transformFromJSON(value: String?) -> Int? { value.flatMap(Int.init) }
+///     static func transformToJSON(value: Int?) -> String? { value?.description }
+/// }
+///
+/// struct User: Serializable {
+///     @SerializedTransformable<StringToInt>("age", default: 0)
+///     var age: Int?
+/// }
+/// ```
+///
+/// When the key is missing, `transformFromJSON(value: nil)` is called, so a transformer can supply its own value.
+/// When the transformer returns `nil` or throws, the default value (if any) is used.
+/// When encoding, `nil` results are left out of the output.
 @propertyWrapper
-///
-/// Transformable Serialized Property Wrapper for properties that are transformed with the T: Transformable class.
-///
 public final class SerializedTransformable<T: Transformable> {
-    let key: String?
-    let alternateKey: String?
-    public var wrappedValue: T.To?
-    
-    public init(_ key: String? = nil, alternateKey: String? = nil) {
+    public let key: String?
+    public let alternateKey: String?
+    private let defaultValue: T.To?
+    private let storage: Locked<T.To?>
+
+    public var wrappedValue: T.To? {
+        get { storage.current }
+        set { storage.set(newValue) }
+    }
+
+    /// Creates a transformable property.
+    /// - Parameters:
+    ///   - key: The coding key. If `nil` (or not passed), the property name is used.
+    ///   - alternateKey: A fallback key, tried when the primary key has no valid value.
+    ///   - value: The value used when the payload has no value or the transformer returns `nil`.
+    public init(_ key: String? = nil, alternateKey: String? = nil, default value: T.To? = nil) {
         self.key = key
         self.alternateKey = alternateKey
-        self.wrappedValue = nil
+        self.defaultValue = value
+        self.storage = Locked(value)
+    }
+
+    /// Creates a transformable property with a default value, written as `@SerializedTransformable<T> var x: Int? = 0`.
+    public convenience init(wrappedValue: T.To?, _ key: String? = nil, alternateKey: String? = nil) {
+        self.init(key, alternateKey: alternateKey, default: wrappedValue)
     }
 }
 
-// Encodable support
+extension SerializedTransformable: @unchecked Sendable where T.To: Sendable {}
+
 extension SerializedTransformable: EncodableProperty where T.From: Encodable {
-    
-    /// Property encoding using the Transformable object - custom transformation
-    /// - Parameters:
-    ///   - container: The default container
-    ///   - propertyName: The Property Name to be used, if key is not present
-    /// - Throws: Throws JSON encoding errorj
+
+    /// Transforms the value to its JSON form and encodes it. `nil` results are skipped.
     public func encodeValue(from container: inout EncodeContainer, propertyName: String) throws {
-        let codingKey = SerializedCodingKeys(key: key ?? propertyName)
-        // Encoding the transformed value to JSON value object
-        try container.encode(T.transformToJSON(value: wrappedValue), forKey: codingKey)
+        guard let jsonValue = try T.transformToJSON(value: wrappedValue) else { return }
+        try container.encode(jsonValue, forKey: SerializedCodingKeys(key: key ?? propertyName))
     }
 }
 
-// Decodable support
 extension SerializedTransformable: DecodableProperty where T.From: Decodable {
-    
-    /// Property decoding using the Transformable object. Firstly the JSON object is decoded as per T.From type, then it is transformed to the T.To type
-    /// using the `transformFromJSON` method.
-    /// - Parameters:
-    ///   - container: The decoding container
-    ///   - propertyName: The property name of the Wrapped property. Used if no key (or nil) is present
-    /// - Throws: Doesnt throws anything; Sets the wrappedValue to nil instead (possible crash for non-optionals if no default value was set)
+
+    /// Decodes the JSON value as `T.From` and transforms it to `T.To`. Never throws.
     public func decodeValue(from container: DecodeContainer, propertyName: String) throws {
-        let codingKey = SerializedCodingKeys(key: key ?? propertyName)
-        
-        if let value = try? container.decodeIfPresent(T.From.self, forKey: codingKey) {
-            self.wrappedValue = T.transformFromJSON(value: value)
-        } else if let altKey = alternateKey {
-            let altCodingKey = SerializedCodingKeys(key: altKey)
-            let value = try? container.decodeIfPresent(T.From.self, forKey: altCodingKey)
-            self.wrappedValue = T.transformFromJSON(value: value)
-        } else {
-            self.wrappedValue = T.transformFromJSON(value: nil)
+        let keys = codingKeys(key: key, alternateKey: alternateKey, propertyName: propertyName)
+
+        var jsonValue: T.From?
+        for codingKey in keys {
+            if let value = try? container.decodeIfPresent(T.From.self, forKey: codingKey) {
+                jsonValue = value
+                break
+            }
         }
+
+        let transformed = (try? T.transformFromJSON(value: jsonValue)) ?? nil
+        storage.set(transformed ?? defaultValue)
     }
 }
