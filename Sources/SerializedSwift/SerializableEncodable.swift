@@ -1,56 +1,30 @@
 //
 //  SerializableEncodable.swift
-//  
+//  SerializedSwift
 //
 //  Created by Dejan Skledar on 05/09/2020.
 //
 
-import Foundation
-
-//
-//
-/// SerializableEncodable protocol to be used for Encoding only
-//
-//
-
+/// Adopt `SerializableEncodable` to encode a model from the properties marked with
+/// `@Serialized`, `@SerializedTransformable` or `@StrictSerializedTransformable`.
+///
+/// Properties of superclasses are encoded too. `nil` values are left out of the output.
 public protocol SerializableEncodable: Encodable {}
 
-//
-//
-/// Extending the SerializableEncodable with basic encoding of
-/// current and all superclasses that have EncodableKey
-//
-//
-
 public extension SerializableEncodable {
-    
-    /// Encodes all properties wrapped with `SerializableEncodable` (or `Serialized`)
-    /// - Parameter encoder: The default encoder
-    /// - Throws: Throws JSON Encoding error
-    func encode(to encoder: Encoder) throws {
-        // Get the container keyed by the SerializedCodingKeys defined by the propertyWrapper @Serialized
-        var container = encoder.container(keyedBy: SerializedCodingKeys.self)
-        
-        // Mirror for current model
-        var mirror: Mirror? = Mirror(reflecting: self)
 
-        // Go through all mirrors (till top most superclass)
-        repeat {
-            // If mirror is nil (no superclassMirror was nil), break
-            guard let children = mirror?.children else { break }
-            
-            // Try to encode each child
-            for child in children {
-                guard let encodableKey = child.value as? EncodableProperty else { continue }
-                
-                // Get the propertyName of the property. By syntax, the property name is
-                // in the form: "_name". Dropping the "_" -> "name"
-                let propertyName = String((child.label ?? "").dropFirst())
-                
-                // propertyName here is not neceserly used in the `encodeValue` method
-                try encodableKey.encodeValue(from: &container, propertyName: propertyName)
+    /// Encodes every serialized property of this model and of all its superclasses.
+    /// - Parameter encoder: The encoder to write to.
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: SerializedCodingKeys.self)
+
+        var mirror: Mirror? = Mirror(reflecting: self)
+        while let current = mirror {
+            for child in current.children {
+                guard let property = child.value as? any EncodableProperty else { continue }
+                try property.encodeValue(from: &container, propertyName: propertyName(for: child.label))
             }
-            mirror = mirror?.superclassMirror
-        } while mirror != nil
+            mirror = current.superclassMirror
+        }
     }
 }

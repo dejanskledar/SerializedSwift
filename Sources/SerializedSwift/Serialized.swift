@@ -1,87 +1,105 @@
 //
-//  File.swift
-//  
+//  Serialized.swift
+//  SerializedSwift
 //
 //  Created by Dejan Skledar on 07/09/2020.
 //
 
-import Foundation
-
+/// A model that can be both decoded and encoded through its `@Serialized` properties.
 public typealias Serializable = SerializableEncodable & SerializableDecodable
 
+/// Marks a property of a `Serializable` model for decoding and encoding.
+///
+/// ```swift
+/// struct User: Serializable {
+///     @Serialized var name: String                         // key "name", required
+///     @Serialized("globalId") var id: String?              // custom key
+///     @Serialized(alternateKey: "mobile") var phone: String?
+///     @Serialized var score: Int = 0                       // default value
+/// }
+/// ```
+///
+/// Decoding rules:
+/// - The primary key (or the property name) is tried first, then `alternateKey`.
+/// - An optional property, or one with a default value, never fails decoding: a missing or invalid value keeps `nil` or the default.
+/// - A required property (non-optional, no default) throws a `DecodingError` when its value is missing or invalid.
+///
+/// When encoding, `nil` values are left out of the output.
 @propertyWrapper
-/// Property wrapper for Serializable (Encodable + Decodable) properties.
-/// The Object itself must conform to Serializable (or SerializableEncodable / SerializableDecodable)
-/// Default value is by default nil. Can be used directly without arguments
 public final class Serialized<T> {
-    var key: String?
-    var alternateKey: String?
-    
-    private var _value: T?
-    
-    /// Wrapped value getter for optionals
-    private func _wrappedValue<U>(_ type: U.Type) -> U? where U: ExpressibleByNilLiteral {
-        return _value as? U
-    }
-    
-    /// Wrapped value getter for non-optionals
-    private func _wrappedValue<U>(_ type: U.Type) -> U {
-        return _value as! U
-    }
-    
+    /// The key used for decoding and encoding. When `nil`, the property name is used.
+    public let key: String?
+    /// A second key that is tried when decoding with `key` finds no valid value.
+    public let alternateKey: String?
+
+    private let storage: Locked<T?>
+
     public var wrappedValue: T {
         get {
-            return _wrappedValue(T.self)
-        } set {
-            _value = newValue
+            guard let value = storage.current else {
+                preconditionFailure(
+                    "@Serialized property \(key.map { "with key \"\($0)\" " } ?? "")was read before it had a value. "
+                        + "Make it optional, give it a default value, or decode the model first."
+                )
+            }
+            return value
+        }
+        set {
+            storage.set(newValue)
         }
     }
-    
-    /// Defualt init for Serialized wrapper
+
+    /// Creates a serialized property.
     /// - Parameters:
-    ///   - key: The JSON decoding key to be used. If `nil` (or not passed), the property name gets used for decoding
-    ///   - alternateKey: The alternative JSON decoding key to be used, if the primary decoding key fails
-    ///   - value: The default value to be used, if the decoding fails. If not passed, `nil` is used.
+    ///   - key: The coding key. If `nil` (or not passed), the property name is used.
+    ///   - alternateKey: A fallback key, tried when the primary key has no valid value.
+    ///   - value: The value used when the payload has no valid value for the property.
     public init(_ key: String? = nil, alternateKey: String? = nil, default value: T? = nil) {
         self.key = key
         self.alternateKey = alternateKey
-        self._value = value
+        self.storage = Locked(value ?? initialNilValue(of: T.self))
+    }
+
+    /// Creates a serialized property with a default value, written as `@Serialized var score: Int = 0`.
+    public init(wrappedValue: T, _ key: String? = nil, alternateKey: String? = nil) {
+        self.key = key
+        self.alternateKey = alternateKey
+        self.storage = Locked(wrappedValue)
     }
 }
 
-/// Encodable support
+extension Serialized: @unchecked Sendable where T: Sendable {}
+
 extension Serialized: EncodableProperty where T: Encodable {
-    
-    /// Basic property encoding with the key (if present), or propertyName if key not present
-    /// - Parameters:
-    ///   - container: The default container
-    ///   - propertyName: The Property Name to be used, if key is not present
-    /// - Throws: Throws JSON encoding errorj
+
+    /// Encodes the value under `key` (or the property name). `nil` values are skipped.
     public func encodeValue(from container: inout EncodeContainer, propertyName: String) throws {
-        let codingKey = SerializedCodingKeys(key: key ?? propertyName)
-        try container.encodeIfPresent(wrappedValue, forKey: codingKey)
+        guard let value = storage.current, !isNilOptional(value) else { return }
+        try container.encode(value, forKey: SerializedCodingKeys(key: key ?? propertyName))
     }
 }
 
-/// Decodable support
 extension Serialized: DecodableProperty where T: Decodable {
-    
-    /// Adding the DecodableProperty support for Serialized annotated objects, where the Object conforms to Decodable
-    /// - Parameters:
-    ///   - container: The decoding container
-    ///   - propertyName: The property name of the Wrapped property. Used if no key (or nil) is present
-    /// - Throws: Doesnt throws anything; Sets the wrappedValue to nil instead (possible crash for non-optionals if no default value was set)
-    public func decodeValue(from container: DecodeContainer, propertyName: String) throws {
-        let codingKey = SerializedCodingKeys(key: key ?? propertyName)
 
-        if let value = try? container.decodeIfPresent(T.self, forKey: codingKey) {
-            wrappedValue = value
-        } else {
-            guard let altKey = alternateKey else { return }
-            let altCodingKey = SerializedCodingKeys(key: altKey)
-            if let value = try? container.decodeIfPresent(T.self, forKey: altCodingKey) {
-                wrappedValue = value
+    /// Decodes the value from `key` (or the property name), falling back to `alternateKey`.
+    /// - Throws: A `DecodingError` only for required properties (non-optional, without a default value).
+    public func decodeValue(from container: DecodeContainer, propertyName: String) throws {
+        let keys = codingKeys(key: key, alternateKey: alternateKey, propertyName: propertyName)
+        var firstError: (any Error)?
+
+        for codingKey in keys {
+            do {
+                if let value = try container.decodeIfPresent(T.self, forKey: codingKey) {
+                    storage.set(value)
+                    return
+                }
+            } catch {
+                firstError = firstError ?? error
             }
         }
+
+        // Optional properties and properties with a default value keep what they have.
+        guard !storage.current.hasValue else { return }
+        throw firstError ?? missingValueError(keys, in: container)
     }
 }
